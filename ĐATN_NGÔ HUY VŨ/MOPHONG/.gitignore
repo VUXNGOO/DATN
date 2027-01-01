@@ -1,0 +1,19 @@
+# Simulink & MATLAB derived artifacts
+work/
+slprj/
+*.slxc
+*.asv
+*.autosave
+*.mexw64
+*.mexa64
+*.mexmaci64
+*.mexmaca64
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Backup snapshots (keep local, do not clutter VCS)
+backup/

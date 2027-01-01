@@ -1,0 +1,30 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug STM32F401 (OpenOCD + Live Watch)",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/Debug/vong_ho_mach_cau_H.elf",
+      "request": "launch",
+      "type": "cortex-debug",
+      "preLaunchTask": "Build Debug (STM32CubeIDE)",
+      "runToEntryPoint": "main",
+      "servertype": "openocd",
+      "serverpath": "D:/WORK/STM32CubeIDE/work_destination/STM32CubeIDE_1.19.0/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.externaltools.openocd.win32_2.4.200.202505051030/tools/bin/openocd.exe",
+      "armToolchainPath": "D:/WORK/STM32CubeIDE/work_destination/STM32CubeIDE_1.19.0/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.13.3.rel1.win32_1.0.0.202411081344/tools/bin",
+      "gdbPath": "D:/WORK/STM32CubeIDE/work_destination/STM32CubeIDE_1.19.0/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.13.3.rel1.win32_1.0.0.202411081344/tools/bin/arm-none-eabi-gdb.exe",
+      "searchDir": [
+        "D:/WORK/STM32CubeIDE/work_destination/STM32CubeIDE_1.19.0/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.debug.openocd_2.3.100.202501240831/resources/openocd/st_scripts"
+      ],
+      "configFiles": [
+        "interface/stlink-dap.cfg",
+        "target/stm32f4x.cfg"
+      ],
+      "svdFile": "D:/WORK/STM32CubeIDE/work_destination/STM32CubeIDE_1.19.0/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.productdb.debug_2.2.200.202506131328/resources/cmsis/STMicroelectronics_CMSIS_SVD/STM32F401.svd",
+      "liveWatch": {
+        "enabled": true,
+        "samplesPerSecond": 4
+      }
+    }
+  ]
+}

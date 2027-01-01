@@ -1,0 +1,1064 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.c
+  * @brief          : Main program body - Vong kin cau H (TIM1) & mach Boost (TIM5)
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+/*
+ * =============================================================================
+ *               LUU DO THUAT TOAN VONG KIN (STM32F401RCT6)
+ * =============================================================================
+ *
+ *                         +----------------------+
+ *                         |      RESET / BOOT    |
+ *                         +----------+-----------+
+ *                                    |
+ *                                    v
+ *              +--------------------------------------------+
+ *              | HAL_Init() + SystemClock_Config()          |
+ *              |   HSI 16MHz -> PLL VCO 256MHz/4 = 64MHz    |
+ *              | MX_GPIO / DMA / ADC1 / TIM1..TIM5 Init     |
+ *              | App_GpioOverride() + App_AdcConfigFix()    |
+ *              | MotorCtrl_Init() + BoostCtrl_Init()        |
+ *              | LOWPASSFILTER_Init(filter_Speed, 5ms,15Hz) |
+ *              | App_Uart1Init() [PA9 TX, 115200 8N1]       |
+ *              | Dat CCR1 = idle (50% = 0V), CCR3 = 0       |
+ *              | Start PWM, Encoder, IT TIM3/4, ADC DMA     |
+ *              +---------------------+----------------------+
+ *                                    |
+ *        +---------------------------+---------------------------+
+ *        |                           |                           |
+ *        v (Main Loop)               v (Ngat dinh ky)            v (DMA2_Stream0)
+ *  +------------------+    +--------------------+     +-----------------------+
+ *  |    while (1)     |    | TIM3 ISR (5 ms)    |     | ADC1 DMA Ping-Pong    |
+ *  +--------+---------+    +---------+----------+     | (HT / TC: 4 mau/nua   |
+ *           |                        |                |  PA4 @144cyc ~12.8kHz)|
+ *           v                        v                +-----------+-----------+
+ *  [ADC OVR flag = 1?]     Doc TIM2->CNT (32b)                    |
+ *     |-- Co -> Stop/Fix   delta = now - prev                     v
+ *     |         Start DMA  RPM -> LPF (15 Hz)           Trung binh 4 mau sach
+ *     v                    [CLOSE_LOOP & !fault?]       -> g_adc_raw, g_adc_volts
+ *  [Du 100ms & UART ON?]      |-- Co: MotorCtrl_        [0.3V <= V <= 3.0V?]
+ *     |-- Co -> Snapshot      |  RunSpeedLoop()           |-- Khong: sensor_ok=0
+ *     |   App_Uart1Send()     |  -> g_current_set_A       |   ep I = 0.0 A
+ *     |   ra PA9 115200       |                           |-- Co: sensor_ok=1
+ *     +----(Lap lai)       +--------------------+             I=(V-1.65)/0.0164
+ *                          | TIM4 ISR (10 kHz)  |             Loc IIR + chot dinh
+ *                          +---------+----------+             [OCP & |I|>15A?]
+ *                                    |                          -> g_fault_oc=1
+ *                                    v                             MOE=0, Boost=0
+ *                          [g_fault_oc != 0 ?]
+ *                            |-- Co: MOE=0, CCR1=0,     (Neu BOOST_CTRL_MODE=CLOSE:
+ *                            |   TIM5 CCR3=0, Reset      doc them kenh Vout Boost)
+ *                            |-- Khong:
+ *                                1) Cau H:
+ *                                   CLOSE -> MotorCtrl_RunCurrentLoop()
+ *                                   OPEN  -> MotorCtrl_RunOpenLoop()
+ *                                   -> ghi TIM1 CCR1, bat MOE
+ *                                2) Boost (TIM5_CH3 PA2):
+ *                                   CLOSE -> BoostCtrl_RunCloseLoop() + OVP
+ *                                   OPEN  -> BoostCtrl_RunOpenLoop() (soft-start)
+ *                                   -> ghi TIM5 CCR3
+ * =============================================================================
+ */
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "Config_setting.h"
+#include "Controller.h"
+#include "Lowpass_filter.h"
+#include "App_Telemetry.h"
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+/* ================== SƠ ĐỒ CHÂN (board DCmotorV2_ĐATN) =======================
+ *   PA8  -> TIM1_CH1    PWM cầu H     (H2 chân 1 - "PWM1")
+ *   PA7  -> TIM1_CH1N   PWM cầu H     (H2 chân 2 - "PWM2")
+ *   PA2  -> TIM5_CH3    PWM Boost 40 kHz
+ *   PA0  -> TIM2_CH1    Encoder kênh A
+ *   PA1  -> TIM2_CH2    Encoder kênh B
+ *   PA4  -> ADC1_IN4    Tín hiệu dòng động cơ "i_a" (JP5 chân 3)
+ *   PA5  -> không dùng (trở kháng cao)
+ *   PA9  -> USART1_TX   Log live Serial Monitor 115200 8N1
+ *   PA3  -> ADC1_IN3    (chỉ kích hoạt khi BOOST_CTRL_MODE == CLOSE_LOOP)
+ * ============================================================================ */
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+  #define ADC_NUM_CHANNELS 2u
+#else
+  #define ADC_NUM_CHANNELS 1u
+#endif
+#define ADC_HALF_LEN       (ADC_SAMPLES_PER_HALF * ADC_NUM_CHANNELS)
+#define ADC_BUF_LEN        (ADC_HALF_LEN * 2u)
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
+ADC_HandleTypeDef hadc1;
+DMA_HandleTypeDef hdma_adc1;
+
+TIM_HandleTypeDef htim1;
+TIM_HandleTypeDef htim2;
+TIM_HandleTypeDef htim3;
+TIM_HandleTypeDef htim4;
+
+/* USER CODE BEGIN PV */
+TIM_HandleTypeDef htim5;
+
+static Motor_Ctrl_t  s_motor;
+static Boost_Ctrl_t  s_boost;
+static LOWPASSFILTER s_filter_speed;
+static uint32_t      s_prev_ctrl_mode  = DCMOTOR_CTRL;
+static volatile uint32_t s_adc_restart_req = 0u;
+static volatile uint16_t s_adc_buffer[ADC_BUF_LEN] = {0};
+
+/* ================== BIẾN THEO DÕI / ĐIỀU KHIỂN TRÊN LIVE WATCH ==============
+ * Toàn bộ là biến vô hướng (scalar) toàn cục, volatile, khởi tạo sẵn = 0
+ * -> Live Watch luôn hiện giá trị số thực tế, không hiện địa chỉ RAM hay ký tự rác. */
+volatile uint32_t g_ctrl_mode        = DCMOTOR_CTRL;        /* 0=OPEN_LOOP, 1=CLOSE_LOOP */
+volatile float    g_speed_set_rpm    = 0.0f;                /* Tốc độ đặt [rpm] (vòng kín) */
+volatile float    g_duty_set         = HBRIDGE_DUTY_INIT_F; /* Duty đặt 0..1 (vòng hở, đầu = 20%) */
+volatile float    g_duty_pct         = 0.0f;                /* Duty thực đang cấp TIM1 [%] */
+volatile uint16_t g_duty_ccr         = 0u;                  /* CCR1 thực ghi vào TIM1      */
+volatile float    g_vol_cmd_V        = 0.0f;                /* Điện áp ra PI dòng [V]      */
+volatile float    g_current_set_A    = 0.0f;                /* Dòng đặt từ PI tốc độ [A]   */
+
+volatile float    g_speed_rpm        = 0.0f;                /* Tốc độ thô từ encoder [rpm] */
+volatile float    g_speed_filt_rpm   = 0.0f;                /* Tốc độ đã lọc 15 Hz [rpm]   */
+volatile int32_t  g_enc_delta        = 0;                   /* Số xung quadrature / 5 ms   */
+volatile uint32_t g_enc_count        = 0u;                  /* Bộ đếm TIM2 32-bit          */
+volatile uint32_t g_speed_update_cnt = 0u;                  /* Nhịp 200 Hz (TIM3)          */
+
+volatile uint16_t g_adc_raw          = 0u;                  /* Trung bình ADC PA4 (0..4095)*/
+volatile float    g_adc_volts        = 0.0f;                /* Điện áp thực tại PA4 [V]    */
+volatile float    g_current_A        = 0.0f;                /* Dòng tức thời [A]           */
+volatile float    g_current_abs_A    = 0.0f;                /* Độ lớn dòng |I| [A]         */
+volatile float    g_current_filt_A   = 0.0f;                /* Dòng đã lọc IIR [A]         */
+volatile float    g_current_max_A    = 0.0f;                /* Đỉnh |I| [A] (ghi 0 = reset)*/
+
+volatile float    g_boost_duty_set   = BOOST_DUTY_INIT_F;     /* Duty đặt Boost (vòng hở)    */
+volatile float    g_boost_vout_set_V = BOOST_VOUT_SET_INIT_V; /* Vout đặt Boost (vòng kín) */
+volatile float    g_boost_vout_V     = 0.0f;                /* Vout đo được [V]            */
+volatile float    g_boost_duty_pct   = 0.0f;                /* Duty thực cấp TIM5 [%]      */
+volatile uint16_t g_boost_ccr        = 0u;                  /* CCR3 thực ghi vào TIM5      */
+volatile uint32_t g_boost_fault_ovp  = 0u;                  /* 1 = ngắt Boost do quá áp    */
+
+volatile uint32_t g_sensor_ok        = 0u;                  /* 1 = PA4 trong 0,3..3,0 V    */
+volatile uint32_t g_fault_oc         = 0u;                  /* 1 = ngắt do quá dòng        */
+volatile uint32_t g_adc_cnt          = 0u;                  /* Số khối ADC đã xử lý        */
+volatile uint32_t g_adc_ovr_cnt      = 0u;                  /* Số lần tự khôi phục ADC OVR */
+volatile uint32_t g_tim4_cnt         = 0u;                  /* Nhịp 10 kHz (TIM4)          */
+volatile uint32_t g_uart_tx_cnt      = 0u;                  /* Số bản tin UART đã gửi      */
+/* USER CODE END PV */
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
+static void MX_ADC1_Init(void);
+static void MX_TIM1_Init(void);
+static void MX_TIM2_Init(void);
+static void MX_TIM3_Init(void);
+static void MX_TIM4_Init(void);
+/* USER CODE BEGIN PFP */
+static void MX_TIM5_Init(void);
+static void App_GpioOverride(void);
+static void App_AdcConfigFix(void);
+static void App_ProcessAdcBlock(uint16_t offset);
+/* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+/* USER CODE END 0 */
+
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
+  /* USER CODE BEGIN 1 */
+
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+  MotorCtrl_Init(&s_motor);
+  BoostCtrl_Init(&s_boost);
+  g_boost_vout_set_V = s_boost.vout_sp_V;
+  LOWPASSFILTER_Init(&s_filter_speed);
+  LOWPASSFILTER_SetCutoffFreq(&s_filter_speed, SPEED_TS, SPEED_LPF_FC_HZ);
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_ADC1_Init();
+  MX_TIM1_Init();
+  MX_TIM2_Init();
+  MX_TIM3_Init();
+  MX_TIM4_Init();
+  /* USER CODE BEGIN 2 */
+  MX_TIM5_Init();
+
+  /* Chốt cứng dead-time 0.8 us + OSSI/OSSR (kéo chân về mức thấp khi MOE=0) */
+  TIM1->BDTR = (TIM1->BDTR & ~TIM_BDTR_DTG) | (HBRIDGE_DEADTIME & TIM_BDTR_DTG)
+               | TIM_BDTR_OSSI | TIM_BDTR_OSSR;
+
+  App_GpioOverride();
+  App_AdcConfigFix();
+
+#if (UART_TELEMETRY_ENABLE != 0u)
+  App_Uart1Init();
+#endif
+
+  /* Đặt CCR an toàn (0 V trên cầu H, 0% trên Boost) TRƯỚC khi bật xung PWM */
+  {
+    uint16_t idle_ccr = MotorCtrl_DutyToCCR(HBRIDGE_DUTY_IDLE_F, HBRIDGE_PWM_PERIOD_COUNTS);
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, idle_ccr);
+    g_duty_ccr = idle_ccr;
+    g_duty_pct = HBRIDGE_DUTY_IDLE_F * 100.0f;
+  }
+  __HAL_TIM_SET_COMPARE(&htim5, TIM_CHANNEL_3, 0u);
+
+  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
+  HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1);
+  HAL_TIM_PWM_Start(&htim5, TIM_CHANNEL_3);
+
+  HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL);
+  __HAL_TIM_SET_COUNTER(&htim2, 0u);
+
+  /* Xoá cờ UIF phát sinh lúc Init để ngắt đầu tiên đúng chu kỳ 5 ms / 100 us */
+  __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_UPDATE);
+  HAL_TIM_Base_Start_IT(&htim3);
+
+  __HAL_TIM_CLEAR_FLAG(&htim4, TIM_FLAG_UPDATE);
+  HAL_TIM_Base_Start_IT(&htim4);
+
+  HAL_ADC_Start_DMA(&hadc1, (uint32_t *)(uintptr_t)s_adc_buffer, ADC_BUF_LEN);
+  /* USER CODE END 2 */
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
+#if (UART_TELEMETRY_ENABLE != 0u)
+  uint32_t last_uart_ms = HAL_GetTick();
+#endif
+  while (1)
+  {
+    /* USER CODE END WHILE */
+
+    /* USER CODE BEGIN 3 */
+    if (s_adc_restart_req != 0u)
+    {
+      s_adc_restart_req = 0u;
+      (void)HAL_ADC_Stop_DMA(&hadc1);
+      App_AdcConfigFix();
+      (void)HAL_ADC_Start_DMA(&hadc1, (uint32_t *)(uintptr_t)s_adc_buffer, ADC_BUF_LEN);
+    }
+
+#if (UART_TELEMETRY_ENABLE != 0u)
+    uint32_t now_ms = HAL_GetTick();
+    if ((uint32_t)(now_ms - last_uart_ms) >= UART_TELEMETRY_PERIOD_MS)
+    {
+      App_Telemetry_t snap;
+      last_uart_ms = now_ms;
+
+      snap.ctrl_mode       = g_ctrl_mode;
+      snap.duty_pct        = g_duty_pct;
+      snap.duty_ccr        = g_duty_ccr;
+      snap.speed_sp_rpm    = g_speed_set_rpm;
+      snap.speed_rpm       = g_speed_rpm;
+      snap.speed_filt_rpm  = g_speed_filt_rpm;
+      snap.enc_delta       = g_enc_delta;
+      snap.adc_raw         = g_adc_raw;
+      snap.adc_volts       = g_adc_volts;
+      snap.current_sp_A    = g_current_set_A;
+      snap.current_A       = g_current_A;
+      snap.current_filt_A  = g_current_filt_A;
+      snap.current_max_A   = g_current_max_A;
+      snap.boost_duty_pct  = g_boost_duty_pct;
+      snap.boost_vout_V    = g_boost_vout_V;
+      snap.sensor_ok       = g_sensor_ok;
+      snap.fault_oc        = g_fault_oc;
+      snap.boost_fault_ovp = g_boost_fault_ovp;
+
+      App_Uart1SendTelemetry(&snap);
+      g_uart_tx_cnt++;
+    }
+#endif
+  }
+  /* USER CODE END 3 */
+}
+
+/**
+  * @brief System Clock Configuration
+  * @retval None
+  */
+void SystemClock_Config(void)
+{
+  /* HSI 16 MHz / PLLM 8 = 2 MHz -> x PLLN 128 = 256 MHz (VCO hợp lệ 192..432 MHz)
+   * -> /PLLP 4 = 64 MHz SYSCLK; AHB = 64 MHz, APB1 = 32 MHz (TIMx2 = 64 MHz), APB2 = 64 MHz */
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE2);
+
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLN = 128;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV4;
+  RCC_OscInitStruct.PLL.PLLQ = 6;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/**
+  * @brief ADC1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_ADC1_Init(void)
+{
+  /* USER CODE BEGIN ADC1_Init 0 */
+
+  /* USER CODE END ADC1_Init 0 */
+
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  /* USER CODE BEGIN ADC1_Init 1 */
+
+  /* USER CODE END ADC1_Init 1 */
+
+  hadc1.Instance = ADC1;
+  hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV8;   /* 8 MHz */
+  hadc1.Init.Resolution = ADC_RESOLUTION_12B;
+  hadc1.Init.ScanConvMode = (ADC_NUM_CHANNELS > 1u) ? ENABLE : DISABLE;
+  hadc1.Init.ContinuousConvMode = ENABLE;
+  hadc1.Init.DiscontinuousConvMode = DISABLE;
+  hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
+  hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+  hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc1.Init.NbrOfConversion = ADC_NUM_CHANNELS;
+  hadc1.Init.DMAContinuousRequests = ENABLE;
+  hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+  if (HAL_ADC_Init(&hadc1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.Channel = CURR_ADC_CHAN;
+  sConfig.Rank = 1;
+  sConfig.SamplingTime = ADC_SAMPLETIME_144CYCLES;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+  sConfig.Channel = BOOST_VOUT_ADC_CHAN;
+  sConfig.Rank = 2;
+  sConfig.SamplingTime = ADC_SAMPLETIME_144CYCLES;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+#endif
+  /* USER CODE BEGIN ADC1_Init 2 */
+
+  /* USER CODE END ADC1_Init 2 */
+}
+
+/**
+  * @brief TIM1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM1_Init(void)
+{
+  /* USER CODE BEGIN TIM1_Init 0 */
+
+  /* USER CODE END TIM1_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+  TIM_BreakDeadTimeConfigTypeDef sBreakDeadTimeConfig = {0};
+
+  /* USER CODE BEGIN TIM1_Init 1 */
+
+  /* USER CODE END TIM1_Init 1 */
+  htim1.Instance = TIM1;
+  htim1.Init.Prescaler = 0;
+  htim1.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim1.Init.Period = HBRIDGE_PWM_PERIOD_COUNTS - 1u;
+  htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim1.Init.RepetitionCounter = 0;
+  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  if (HAL_TIM_Base_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim1, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_TIM_PWM_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim1, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = MotorCtrl_DutyToCCR(HBRIDGE_DUTY_IDLE_F, HBRIDGE_PWM_PERIOD_COUNTS);
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCNPolarity = TIM_OCNPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  sConfigOC.OCIdleState = TIM_OCIDLESTATE_RESET;
+  sConfigOC.OCNIdleState = TIM_OCNIDLESTATE_RESET;
+  if (HAL_TIM_PWM_ConfigChannel(&htim1, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sBreakDeadTimeConfig.OffStateRunMode = TIM_OSSR_ENABLE;
+  sBreakDeadTimeConfig.OffStateIDLEMode = TIM_OSSI_ENABLE;
+  sBreakDeadTimeConfig.LockLevel = TIM_LOCKLEVEL_OFF;
+  sBreakDeadTimeConfig.DeadTime = HBRIDGE_DEADTIME;
+  sBreakDeadTimeConfig.BreakState = TIM_BREAK_DISABLE;
+  sBreakDeadTimeConfig.BreakPolarity = TIM_BREAKPOLARITY_HIGH;
+  sBreakDeadTimeConfig.AutomaticOutput = TIM_AUTOMATICOUTPUT_DISABLE;
+  if (HAL_TIMEx_ConfigBreakDeadTime(&htim1, &sBreakDeadTimeConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM1_Init 2 */
+
+  /* USER CODE END TIM1_Init 2 */
+  HAL_TIM_MspPostInit(&htim1);
+}
+
+/**
+  * @brief TIM2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM2_Init(void)
+{
+  /* USER CODE BEGIN TIM2_Init 0 */
+
+  /* USER CODE END TIM2_Init 0 */
+
+  TIM_Encoder_InitTypeDef sConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM2_Init 1 */
+
+  /* USER CODE END TIM2_Init 1 */
+  htim2.Instance = TIM2;
+  htim2.Init.Prescaler = 0;
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 4294967295;
+  htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  sConfig.EncoderMode = TIM_ENCODERMODE_TI12;
+  sConfig.IC1Polarity = TIM_ICPOLARITY_RISING;
+  sConfig.IC1Selection = TIM_ICSELECTION_DIRECTTI;
+  sConfig.IC1Prescaler = TIM_ICPSC_DIV1;
+  sConfig.IC1Filter = 15;
+  sConfig.IC2Polarity = TIM_ICPOLARITY_RISING;
+  sConfig.IC2Selection = TIM_ICSELECTION_DIRECTTI;
+  sConfig.IC2Prescaler = TIM_ICPSC_DIV1;
+  sConfig.IC2Filter = 15;
+  if (HAL_TIM_Encoder_Init(&htim2, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM2_Init 2 */
+
+  /* USER CODE END TIM2_Init 2 */
+}
+
+/**
+  * @brief TIM3 Initialization Function (5 ms = 200 Hz: đọc encoder + vòng tốc độ)
+  * @param None
+  * @retval None
+  */
+static void MX_TIM3_Init(void)
+{
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
+  htim3.Instance = TIM3;
+  htim3.Init.Prescaler = 6399;
+  htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim3.Init.Period = 49;
+  htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim3, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
+}
+
+/**
+  * @brief TIM4 Initialization Function (100 us = 10 kHz: vòng dòng cầu H + Boost)
+  * @param None
+  * @retval None
+  */
+static void MX_TIM4_Init(void)
+{
+  /* USER CODE BEGIN TIM4_Init 0 */
+
+  /* USER CODE END TIM4_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM4_Init 1 */
+
+  /* USER CODE END TIM4_Init 1 */
+  htim4.Instance = TIM4;
+  htim4.Init.Prescaler = 63;
+  htim4.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim4.Init.Period = 99;
+  htim4.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim4.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim4) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim4, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim4, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM4_Init 2 */
+
+  /* USER CODE END TIM4_Init 2 */
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+  __HAL_RCC_DMA2_CLK_ENABLE();
+  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Stream0_IRQn);
+}
+
+/**
+  * @brief GPIO Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_GPIO_Init(void)
+{
+  /* USER CODE BEGIN MX_GPIO_Init_1 */
+
+  /* USER CODE END MX_GPIO_Init_1 */
+
+  __HAL_RCC_GPIOH_CLK_ENABLE();
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+
+  /* USER CODE BEGIN MX_GPIO_Init_2 */
+
+  /* USER CODE END MX_GPIO_Init_2 */
+}
+
+/* USER CODE BEGIN 4 */
+static void MX_TIM5_Init(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+
+  __HAL_RCC_TIM5_CLK_ENABLE();
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+
+  htim5.Instance = TIM5;
+  htim5.Init.Prescaler = BOOST_PWM_TIMER_PRESCALER;
+  htim5.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim5.Init.Period = BOOST_PWM_TIMER_PERIOD;
+  htim5.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim5.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  if (HAL_TIM_PWM_Init(&htim5) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim5, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /* Khởi động ở 0% để Boost tự soft-start trong TIM4 */
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0u;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim5, &sConfigOC, TIM_CHANNEL_3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /* PA2 -> TIM5_CH3 (AF2) */
+  GPIO_InitStruct.Pin = GPIO_PIN_2;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+  GPIO_InitStruct.Alternate = GPIO_AF2_TIM5;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+}
+
+static void App_GpioOverride(void)
+{
+  GPIO_InitTypeDef g = {0};
+
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+
+  /* PA0 = TIM2_CH1 (encoder A), PA1 = TIM2_CH2 (encoder B) */
+  g.Pin       = ENC_PIN_A | ENC_PIN_B;
+  g.Mode      = GPIO_MODE_AF_PP;
+  g.Pull      = GPIO_PULLUP;
+  g.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+  g.Alternate = GPIO_AF1_TIM2;
+  HAL_GPIO_Init(GPIOA, &g);
+
+  /* PA4 = ADC1_IN4 (cảm biến dòng i_a) */
+  g.Pin       = CURR_GPIO_PIN;
+  g.Mode      = GPIO_MODE_ANALOG;
+  g.Pull      = GPIO_NOPULL;
+  g.Speed     = GPIO_SPEED_FREQ_LOW;
+  g.Alternate = 0;
+  HAL_GPIO_Init(CURR_GPIO_PORT, &g);
+
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+  /* Kênh ADC đọc điện áp đầu ra Boost (chỉ bật khi chạy vòng kín Boost) */
+  g.Pin       = BOOST_VOUT_GPIO_PIN;
+  g.Mode      = GPIO_MODE_ANALOG;
+  g.Pull      = GPIO_NOPULL;
+  g.Speed     = GPIO_SPEED_FREQ_LOW;
+  g.Alternate = 0;
+  HAL_GPIO_Init(BOOST_VOUT_GPIO_PORT, &g);
+#endif
+
+  /* PA5 không dùng -> trở kháng cao */
+  g.Pin       = GPIO_PIN_5;
+  g.Mode      = GPIO_MODE_ANALOG;
+  g.Pull      = GPIO_NOPULL;
+  g.Speed     = GPIO_SPEED_FREQ_LOW;
+  g.Alternate = 0;
+  HAL_GPIO_Init(GPIOA, &g);
+}
+
+/* Chốt lại cấu hình ADC1 trong vùng USER CODE (chống CubeMX ghi đè và dùng khi khôi phục OVR) */
+static void App_AdcConfigFix(void)
+{
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  ADC1->CR2 &= ~ADC_CR2_ADON;
+  hadc1.Init.ClockPrescaler        = ADC_CLOCK_SYNC_PCLK_DIV8;
+  hadc1.Init.ScanConvMode          = (ADC_NUM_CHANNELS > 1u) ? ENABLE : DISABLE;
+  hadc1.Init.ContinuousConvMode    = ENABLE;
+  hadc1.Init.NbrOfConversion       = ADC_NUM_CHANNELS;
+  hadc1.Init.DMAContinuousRequests = ENABLE;
+  (void)HAL_ADC_Init(&hadc1);
+
+  sConfig.Channel      = CURR_ADC_CHAN;
+  sConfig.Rank         = 1;
+  sConfig.SamplingTime = ADC_SAMPLETIME_144CYCLES;
+  (void)HAL_ADC_ConfigChannel(&hadc1, &sConfig);
+
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+  sConfig.Channel      = BOOST_VOUT_ADC_CHAN;
+  sConfig.Rank         = 2;
+  sConfig.SamplingTime = ADC_SAMPLETIME_144CYCLES;
+  (void)HAL_ADC_ConfigChannel(&hadc1, &sConfig);
+#endif
+
+  __HAL_ADC_CLEAR_FLAG(&hadc1, ADC_FLAG_OVR | ADC_FLAG_EOC);
+}
+
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* ---------------- TIM3 (5 ms / 200 Hz): Encoder + vòng tốc độ ---------------- */
+  if (htim->Instance == TIM3)
+  {
+    uint32_t now   = __HAL_TIM_GET_COUNTER(&htim2);
+    int32_t  delta = (int32_t)(now - g_enc_count);
+    float    rpm   = (float)delta * (60.0f / (SPEED_TS * 4.0f * ENC_PPR));
+    float    rpm_f = LOWPASSFILTER_Run(&s_filter_speed, rpm);
+
+    g_enc_count      = now;
+    g_enc_delta      = delta;
+    g_speed_rpm      = rpm;
+    g_speed_filt_rpm = rpm_f;
+    g_speed_update_cnt++;
+
+    if ((g_fault_oc == 0u) && (g_ctrl_mode == CLOSE_LOOP))
+    {
+#if (REQUIRE_SENSOR_OK_FOR_CLOSELOOP != 0u)
+      if (g_sensor_ok != 0u)
+      {
+        MotorCtrl_RunSpeedLoop(&s_motor, g_speed_set_rpm, rpm_f);
+      }
+      else
+      {
+        MotorCtrl_Reset(&s_motor);
+      }
+#else
+      MotorCtrl_RunSpeedLoop(&s_motor, g_speed_set_rpm, rpm_f);
+#endif
+      g_current_set_A = s_motor.current_sp_A;
+    }
+    else
+    {
+      g_current_set_A = 0.0f;
+    }
+  }
+
+  /* ---------------- TIM4 (100 us / 10 kHz): Vòng dòng cầu H + Boost ------------ */
+  if (htim->Instance == TIM4)
+  {
+    uint32_t mode = g_ctrl_mode;
+    g_tim4_cnt++;
+
+    /* Reset bumpless khi người dùng chuyển giữa OPEN_LOOP và CLOSE_LOOP trên Live Watch */
+    if (mode != s_prev_ctrl_mode)
+    {
+      MotorCtrl_Reset(&s_motor);
+      s_prev_ctrl_mode = mode;
+    }
+
+    /* 1. Điều khiển cầu H (TIM1_CH1 / CH1N) */
+    if (g_fault_oc == 0u)
+    {
+      float duty;
+      uint16_t ccr;
+
+      if (mode == CLOSE_LOOP)
+      {
+#if (REQUIRE_SENSOR_OK_FOR_CLOSELOOP != 0u)
+        duty = (g_sensor_ok != 0u)
+               ? MotorCtrl_RunCurrentLoop(&s_motor, g_current_filt_A)
+               : HBRIDGE_DUTY_IDLE_F;
+#else
+        duty = MotorCtrl_RunCurrentLoop(&s_motor, g_current_filt_A);
+#endif
+      }
+      else
+      {
+        duty = MotorCtrl_RunOpenLoop(&s_motor, g_duty_set);
+      }
+
+      ccr = MotorCtrl_DutyToCCR(duty, HBRIDGE_PWM_PERIOD_COUNTS);
+      __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr);
+
+      if ((TIM1->BDTR & TIM_BDTR_MOE) == 0u)
+      {
+        __HAL_TIM_MOE_ENABLE(&htim1);
+      }
+
+      g_vol_cmd_V = s_motor.vol_out_V;
+      g_duty_ccr  = ccr;
+      g_duty_pct  = duty * 100.0f;
+    }
+    else
+    {
+      TIM1->BDTR &= ~TIM_BDTR_MOE;
+      __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0u);
+      MotorCtrl_Reset(&s_motor);
+      g_vol_cmd_V     = 0.0f;
+      g_current_set_A = 0.0f;
+      g_duty_ccr      = 0u;
+      g_duty_pct      = 0.0f;
+    }
+
+    /* 2. Điều khiển mạch Boost (TIM5_CH3, PA2) */
+    if (g_boost_fault_ovp == 0u)
+    {
+      s_boost.fault_ovp = 0u;
+    }
+
+    if ((g_fault_oc != 0u) || (g_boost_fault_ovp != 0u))
+    {
+      __HAL_TIM_SET_COMPARE(&htim5, TIM_CHANNEL_3, 0u);
+      BoostCtrl_Reset(&s_boost);
+      g_boost_ccr      = 0u;
+      g_boost_duty_pct = 0.0f;
+    }
+    else
+    {
+      float boost_duty;
+      uint16_t boost_ccr;
+
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+      boost_duty = BoostCtrl_RunCloseLoop(&s_boost, g_boost_vout_set_V, g_boost_vout_V);
+      if (s_boost.fault_ovp != 0u)
+      {
+        g_boost_fault_ovp = 1u;
+      }
+#else
+      boost_duty = BoostCtrl_RunOpenLoop(&s_boost, g_boost_duty_set);
+#endif
+      boost_ccr = BoostCtrl_DutyToCCR(boost_duty, (uint16_t)BOOST_PWM_PERIOD_COUNTS);
+      __HAL_TIM_SET_COMPARE(&htim5, TIM_CHANNEL_3, boost_ccr);
+      g_boost_ccr      = boost_ccr;
+      g_boost_duty_pct = boost_duty * 100.0f;
+    }
+  }
+}
+
+/* Xử lý 1 nửa buffer DMA ping-pong (4 mẫu sạch không bị DMA ghi đè lúc đọc) */
+static void App_ProcessAdcBlock(uint16_t offset)
+{
+  static float    filt      = 0.0f;
+  static uint8_t  filt_init = 0u;
+  /* static uint16_t oc_cnt = 0u; */ /* Tạm comment bảo vệ quá dòng */
+  uint32_t sum_curr = 0u;
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+  uint32_t sum_vout = 0u;
+#endif
+  float    avg_raw;
+  float    volts;
+  uint32_t sensor_ok;
+
+  for (uint16_t i = 0u; i < ADC_SAMPLES_PER_HALF; i++)
+  {
+    uint16_t base = offset + (uint16_t)(i * ADC_NUM_CHANNELS);
+    sum_curr += s_adc_buffer[base];
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+    sum_vout += s_adc_buffer[base + 1u];
+#endif
+  }
+
+#if (BOOST_CTRL_MODE == CLOSE_LOOP)
+  {
+    float v_pin = ((float)sum_vout / (float)ADC_SAMPLES_PER_HALF) * (ADC_VREF / ADC_FULLSCALE);
+    g_boost_vout_V = v_pin * BOOST_VOUT_DIV_RATIO;
+  }
+#endif
+
+  avg_raw   = (float)sum_curr / (float)ADC_SAMPLES_PER_HALF;
+  volts     = avg_raw * (ADC_VREF / ADC_FULLSCALE);
+  sensor_ok = ((volts >= SENSOR_V_MIN) && (volts <= SENSOR_V_MAX)) ? 1u : 0u;
+
+  g_adc_raw   = (uint16_t)((sum_curr + (ADC_SAMPLES_PER_HALF / 2u)) / ADC_SAMPLES_PER_HALF);
+  g_adc_volts = volts;
+  g_sensor_ok = sensor_ok;
+  g_adc_cnt++;
+
+  if (sensor_ok != 0u)
+  {
+    float curr = (volts - IA_ZERO_V) / IA_GAIN_V_PER_A;
+    float curr_abs;
+
+    filt = (filt_init == 0u) ? curr : (filt + 0.35f * (curr - filt));
+    filt_init = 1u;
+    curr_abs = (curr >= 0.0f) ? curr : -curr;
+
+    g_current_A      = curr;
+    g_current_filt_A = filt;
+    g_current_abs_A  = curr_abs;
+
+    if ((g_adc_cnt >= ADC_PEAK_ARM_CNT) && (curr_abs > g_current_max_A))
+    {
+      g_current_max_A = curr_abs;
+    }
+
+    /* Tạm comment bảo vệ quá dòng (OCP) để chạy bình thường khi chưa hiệu chỉnh PA4
+#if (OCP_ENABLE != 0u)
+    if (g_adc_cnt >= OCP_ARM_CNT)
+    {
+      if ((filt > IDC_MAX) || (filt < -IDC_MAX))
+      {
+        if (++oc_cnt >= IDC_OCP_CNT)
+        {
+          oc_cnt     = 0u;
+          g_fault_oc = 1u;
+          TIM1->BDTR &= ~TIM_BDTR_MOE;
+          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0u);
+          __HAL_TIM_SET_COMPARE(&htim5, TIM_CHANNEL_3, 0u);
+        }
+      }
+      else
+      {
+        oc_cnt = 0u;
+      }
+    }
+    else
+    {
+      oc_cnt = 0u;
+    }
+#else
+    (void)oc_cnt;
+#endif
+    */
+  }
+  else
+  {
+    filt      = 0.0f;
+    filt_init = 0u;
+    /* oc_cnt = 0u; */
+    g_current_A      = 0.0f;
+    g_current_abs_A  = 0.0f;
+    g_current_filt_A = 0.0f;
+  }
+}
+
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
+{
+  if ((hadc != 0) && (hadc->Instance == ADC1))
+  {
+    App_ProcessAdcBlock(0u);
+  }
+}
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
+{
+  if ((hadc != 0) && (hadc->Instance == ADC1))
+  {
+    App_ProcessAdcBlock(ADC_HALF_LEN);
+  }
+}
+
+void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
+{
+  if ((hadc != 0) && (hadc->Instance == ADC1))
+  {
+    if ((hadc->ErrorCode & HAL_ADC_ERROR_OVR) != 0u)
+    {
+      g_adc_ovr_cnt++;
+      s_adc_restart_req = 1u;
+    }
+  }
+}
+/* USER CODE END 4 */
+
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  if ((RCC->APB2ENR & RCC_APB2ENR_TIM1EN) != 0u)
+  {
+    TIM1->BDTR &= ~TIM_BDTR_MOE;
+    TIM1->CCR1  = 0u;
+  }
+  if ((RCC->APB1ENR & RCC_APB1ENR_TIM5EN) != 0u)
+  {
+    TIM5->CCR3  = 0u;
+    TIM5->CR1  &= ~TIM_CR1_CEN;
+  }
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+
+#ifdef USE_FULL_ASSERT
+void assert_failed(uint8_t *file, uint32_t line)
+{
+  /* USER CODE BEGIN 6 */
+  (void)file;
+  (void)line;
+  /* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */

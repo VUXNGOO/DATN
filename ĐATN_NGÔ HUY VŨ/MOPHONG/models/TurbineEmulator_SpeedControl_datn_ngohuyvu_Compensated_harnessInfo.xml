@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<HarnessInformation>
+  <Harness>
+    <P Name="Name">component_03B18C32887F6EF9_draft_harness</P>
+    <P Name="Description"/>
+    <P Name="CreatedBy">VUXNGOO</P>
+    <P Name="CreatedOn">Mon Dec 28 14:05:46 2026</P>
+    <P Name="ModifiedBy">VUXNGOO</P>
+    <P Name="LastSaved">Mon Dec 28 14:05:52 2026</P>
+    <P Name="Owner">903</P>
+    <P Name="OwnerType">SS_HARNESS</P>
+    <P Name="OwnerPath">Bộ điều khiển MPPT P&amp;O1</P>
+    <P Name="Directory"/>
+    <P Name="FileName">component_03B18C32887F6EF9_draft_harness.slx</P>
+    <P Name="SavedVersion">25.1</P>
+    <P Name="HarnessUUID">e25a3e36-5716-4c5d-a9be-dfec08478339</P>
+    <P Name="HarnessConnectionsMap">0,1,2|0|0,0,0,0||</P>
+    <P Name="VerificationMode">0</P>
+    <P Name="HarnessOwnerCheckSum">0,0,0,0</P>
+    <P Name="RebuildOnOpen">false</P>
+    <P Name="RebuildModelData">false</P>
+    <P Name="Graphical">true</P>
+    <P Name="DriveFcnCallWithTS">true</P>
+    <P Name="ScheduleInitTermReset">false</P>
+    <P Name="AutoShapeInputs">false</P>
+    <P Name="SLDVCompatible">no</P>
+    <P Name="SynchronizationMode">1</P>
+    <P Name="IsImported">false</P>
+    <P Name="PostRebuildCB"/>
+    <P Name="IsCodeContext">false</P>
+    <P Name="SchedulerBlock">1</P>
+    <P Name="SourceTypeString">Signal Editor</P>
+    <P Name="SinkTypeString">Outport</P>
+    <P Name="CustomSourcePath"/>
+    <P Name="CustomSinkPath"/>
+    <P Name="BlockSIDs">6|15|0|0|0|0|0</P>
+    <P Name="OpenGraphs"/>
+    <P Name="ExistingBuildFolder"/>
+    <P Name="FunctionInterfaceName"/>
+    <P Name="SysArchSUTModel"/>
+  </Harness>
+  <ModelMetadata>
+    <P Name="ModelUUID">21b66a8a-23fc-41ab-bdc2-ed493811a798</P>
+    <P Name="OwnerBDName">TurbineEmulator_SpeedControl_datn_ngohuyvu_Compensated</P>
+  </ModelMetadata>
+</HarnessInformation>
