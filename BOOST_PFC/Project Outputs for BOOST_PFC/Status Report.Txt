@@ -1,0 +1,12 @@
+Output: NC Drill Files
+Type  : NC Drill
+From  : Project [BOOST_PFC.PrjPcb]
+   Generated File[BOOST_PFC.TXT]
+   Generated File[BOOST_PFC.LDP]
+   Generated File[BOOST_PFC.DRR]
+
+
+Files Generated   : 3
+Documents Printed : 0
+
+Finished Output Generation At 12:47:53 PM On 10/19/2026

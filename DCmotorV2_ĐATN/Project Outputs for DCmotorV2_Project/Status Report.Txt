@@ -1,0 +1,12 @@
+Output: NC Drill Files
+Type  : NC Drill
+From  : Project [DCmotorV2_Project.PrjPcb]
+   Generated File[DCmotorPCBv2.TXT]
+   Generated File[DCmotorPCBv2.LDP]
+   Generated File[DCmotorPCBv2.DRR]
+
+
+Files Generated   : 3
+Documents Printed : 0
+
+Finished Output Generation At 6:05:24 PM On 09/05/2026

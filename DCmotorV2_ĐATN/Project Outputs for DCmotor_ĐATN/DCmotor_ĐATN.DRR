@@ -1,0 +1,27 @@
+----------------------------------------------------------------------------------------------------------------------------------
+NCDrill File Report For: DCmotor_ÐATN.PcbDoc   11/5/2026  2:33:38 PM
+----------------------------------------------------------------------------------------------------------------------------------
+
+Layer Pair : Top Layer to Bottom Layer
+ASCII RoundHoles File : DCmotor_ÐATN.TXT
+
+Tool       Hole Size               Hole Tolerance               Hole Type       Hole Count   Plated         Tool Travel
+----------------------------------------------------------------------------------------------------------------------------------
+T1      15mil (0.381mm)                                           Round             42        PTH        0.00inch (0.00mm)
+T2      24mil (0.599mm)                                           Round             13        PTH        0.00inch (0.00mm)
+T3      24mil (0.61mm)                                            Round             1         PTH        0.00inch (0.00mm)
+T4      25mil (0.635mm)                                           Round             1         PTH        0.00inch (0.00mm)
+T5      28mil (0.701mm)                                           Round             16        PTH        0.00inch (0.00mm)
+T6      28mil (0.711mm)                                           Round             2         PTH        0.00inch (0.00mm)
+T7      32mil (0.813mm)                                           Round             12        PTH        0.00inch (0.00mm)
+T8      39mil (0.991mm)                                           Round             59        PTH        0.00inch (0.00mm)
+T9      43mil (1.1mm)                                             Round             18        PTH        0.00inch (0.00mm)
+T10     47mil (1.199mm)                                           Round             1         PTH        0.00inch (0.00mm)
+T11     50mil (1.27mm)                                            Round             12        PTH        0.00inch (0.00mm)
+T12     55mil (1.397mm)                                           Round             4         PTH        0.00inch (0.00mm)
+T13     57mil (1.448mm)                                           Round             16        PTH        0.00inch (0.00mm)
+T14     130mil (3.302mm)                                          Round             4         PTH        0.00inch (0.00mm)
+----------------------------------------------------------------------------------------------------------------------------------
+Totals                                                                              201
+
+Total Processing Time (hh:mm:ss) : 00:00:00

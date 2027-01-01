@@ -1,0 +1,31 @@
+----------------------------------------------------------------------------------------------------------------------------------
+NCDrill File Report For: BOOST_PFC.PcbDoc   10/19/2026  12:47:52 PM
+----------------------------------------------------------------------------------------------------------------------------------
+
+Layer Pair : Top Layer to Bottom Layer
+ASCII RoundHoles File : BOOST_PFC.TXT
+
+Tool       Hole Size               Hole Tolerance               Hole Type       Hole Count   Plated         Tool Travel
+----------------------------------------------------------------------------------------------------------------------------------
+T1      8mil (0.203mm)                                            Round             16        PTH        0.00inch (0.00mm)
+T2      20mil (0.508mm)                                           Round             2         PTH        0.00inch (0.00mm)
+T3      24mil (0.61mm)                                            Round             3         PTH        0.00inch (0.00mm)
+T4      28mil (0.701mm)                                           Round             4         PTH        0.00inch (0.00mm)
+T5      28mil (0.711mm)                                           Round             3         PTH        0.00inch (0.00mm)
+T6      30mil (0.762mm)                                           Round             4         PTH        0.00inch (0.00mm)
+T7      32mil (0.8mm)                                             Round             10        PTH        0.00inch (0.00mm)
+T8      35mil (0.889mm)                                           Round             2         PTH        0.00inch (0.00mm)
+T9      35mil (0.899mm)                                           Round             2         PTH        0.00inch (0.00mm)
+T10     36mil (0.914mm)                                           Round             3         PTH        0.00inch (0.00mm)
+T11     39mil (0.991mm)                                           Round             6         PTH        0.00inch (0.00mm)
+T12     39mil (1.001mm)                                           Round             10        PTH        0.00inch (0.00mm)
+T13     40mil (1.016mm)                                           Round             8         PTH        0.00inch (0.00mm)
+T14     50mil (1.26mm)                                            Round             3         PTH        0.00inch (0.00mm)
+T15     50mil (1.27mm)                                            Round             10        PTH        0.00inch (0.00mm)
+T16     55mil (1.397mm)                                           Round             6         PTH        0.00inch (0.00mm)
+T17     57mil (1.448mm)                                           Round             4         PTH        0.00inch (0.00mm)
+T18     130mil (3.302mm)                                          Round             4         PTH        0.00inch (0.00mm)
+----------------------------------------------------------------------------------------------------------------------------------
+Totals                                                                              100
+
+Total Processing Time (hh:mm:ss) : 00:00:00

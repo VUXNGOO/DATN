@@ -1,0 +1,29 @@
+Change Component Comment : Designator=H2 Old Comment=Comment New Comment=Header 2P 2.54 Duc Cong
+Change Component Comment : Designator=D9 Old Comment=Comment New Comment=MBR2045
+Added Component: Designator=U10(SOPW8_L7.5-W5.8-P1.27-LS11.5-TL)
+Added Component: Designator=U11(SOIC-8_L4.9-W3.9-P1.27-LS6.0-TL)
+Added Component: Designator=U12(PWR-TH_B1212S-2WR2)
+Added Pin To Net: NetName=NetC18_1 Pin=U10-1
+Added Pin To Net: NetName=NetU10_2 Pin=U10-2
+Added Pin To Net: NetName=NetU10_3 Pin=U10-3
+Added Pin To Net: NetName=GND Pin=U10-4
+Added Pin To Net: NetName=NetC16_2 Pin=U10-5
+Added Pin To Net: NetName=NetR22_1 Pin=U10-6
+Added Pin To Net: NetName=NetR24_1 Pin=U10-7
+Added Pin To Net: NetName=NetC16_1 Pin=U10-8
+Added Pin To Net: NetName=NetC15_2 Pin=U11-1
+Added Pin To Net: NetName=NetC15_1 Pin=U11-2
+Added Pin To Net: NetName=NetC20_1 Pin=U11-3
+Added Pin To Net: NetName=GND_vdk Pin=U11-4
+Added Pin To Net: NetName=NetC14_1 Pin=U11-5
+Added Pin To Net: NetName=NetR25_1 Pin=U11-6
+Added Pin To Net: NetName=NetR25_1 Pin=U11-7
+Added Pin To Net: NetName=NetC16_1 Pin=U11-8
+Added Pin To Net: NetName=NetJP4_2 Pin=U12-1
+Added Pin To Net: NetName=GND Pin=U12-2
+Added Pin To Net: NetName=GND Pin=U12-4
+Added Pin To Net: NetName=NetC6_1 Pin=U12-6
+Added Member To Class: ClassName=DCmotorV2 Member=Component U10 AMC1301DWV
+Added Member To Class: ClassName=DCmotorV2 Member=Component U11 LM358AM/NOPB
+Added Member To Class: ClassName=DCmotorV2 Member=Component U12 B1203S-2WR2
+Added Room: Name=DCmotorV2
